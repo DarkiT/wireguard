@@ -13,6 +13,9 @@ import (
 	"os"
 	"testing"
 	"time"
+
+	"gvisor.dev/gvisor/pkg/tcpip/stack"
+	"gvisor.dev/gvisor/pkg/tcpip/transport/tcp"
 )
 
 // TestParseNetwork 验证网络字符串解析覆盖 happy path 与错误路径。
@@ -35,7 +38,6 @@ func TestParseNetwork(t *testing.T) {
 	}
 
 	for _, tt := range tests {
-		tt := tt
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			proto, acceptV4, acceptV6, err := parseNetwork(tt.network)
@@ -126,6 +128,26 @@ func TestDialerContext(t *testing.T) {
 	if deadline.After(explicit.Add(5 * time.Millisecond)) {
 		t.Fatalf("deadline = %v, want not after %v", deadline, explicit)
 	}
+
+	t.Run("fallback delay defaults and disable", func(t *testing.T) {
+		var d Dialer
+		if !d.dualStack() {
+			t.Fatal("zero-value Dialer should enable dual-stack fallback")
+		}
+		if got := d.fallbackDelay(); got != 300*time.Millisecond {
+			t.Fatalf("fallbackDelay() = %v, want 300ms", got)
+		}
+
+		d.FallbackDelay = 125 * time.Millisecond
+		if got := d.fallbackDelay(); got != 125*time.Millisecond {
+			t.Fatalf("fallbackDelay() = %v, want 125ms", got)
+		}
+
+		d.FallbackDelay = -1
+		if d.dualStack() {
+			t.Fatal("negative FallbackDelay should disable dual-stack fallback")
+		}
+	})
 }
 
 // TestPingConnDeadline 验证 PingConn 的 read deadline 能够超时返回。
@@ -191,4 +213,203 @@ func TestLocalAddrHelpers(t *testing.T) {
 			t.Fatalf("expected ::1, got %v", addr)
 		}
 	})
+}
+
+// TestResolveAddrs 验证 typed resolve API 与标准库风格返回保持一致。
+func TestResolveAddrs(t *testing.T) {
+	t.Parallel()
+
+	dev := &Net{
+		hasV4: true,
+		hasV6: true,
+	}
+
+	t.Run("resolve ip addr with zone", func(t *testing.T) {
+		addr, err := dev.ResolveIPAddr("ip6", "::1%lo0")
+		if err != nil {
+			t.Fatalf("ResolveIPAddr unexpected error: %v", err)
+		}
+		if addr == nil || !addr.IP.Equal(net.IPv6loopback) || addr.Zone != "lo0" {
+			t.Fatalf("ResolveIPAddr = %#v, want ::1%%lo0", addr)
+		}
+	})
+
+	t.Run("resolve tcp addr service name", func(t *testing.T) {
+		addr, err := dev.ResolveTCPAddr("tcp4", "127.0.0.1:http")
+		if err != nil {
+			t.Fatalf("ResolveTCPAddr unexpected error: %v", err)
+		}
+		if addr == nil || !addr.IP.Equal(net.IPv4(127, 0, 0, 1).To4()) || addr.Port != 80 {
+			t.Fatalf("ResolveTCPAddr = %#v, want 127.0.0.1:80", addr)
+		}
+	})
+
+	t.Run("resolve udp wildcard", func(t *testing.T) {
+		addr, err := dev.ResolveUDPAddr("udp", ":53")
+		if err != nil {
+			t.Fatalf("ResolveUDPAddr unexpected error: %v", err)
+		}
+		if addr == nil || addr.Port != 53 || len(addr.IP) != 0 {
+			t.Fatalf("ResolveUDPAddr = %#v, want wildcard port 53", addr)
+		}
+	})
+
+	t.Run("resolve ping addr", func(t *testing.T) {
+		addr, err := dev.ResolvePingAddr("ping6", "::1")
+		if err != nil {
+			t.Fatalf("ResolvePingAddr unexpected error: %v", err)
+		}
+		if addr == nil || addr.Addr() != netip.MustParseAddr("::1") {
+			t.Fatalf("ResolvePingAddr = %#v, want ::1", addr)
+		}
+	})
+}
+
+// TestCreateNetTUNWithOptions 验证可配置创建入口的基本约束与配置生效。
+func TestCreateNetTUNWithOptions(t *testing.T) {
+	t.Parallel()
+
+	t.Run("invalid mtu", func(t *testing.T) {
+		_, _, err := CreateNetTUNWithOptions(CreateNetTUNOptions{})
+		if err == nil {
+			t.Fatal("expected invalid MTU error")
+		}
+	})
+
+	t.Run("invalid queue size", func(t *testing.T) {
+		_, _, err := CreateNetTUNWithOptions(CreateNetTUNOptions{
+			MTU:             1420,
+			PacketQueueSize: -1,
+		})
+		if err == nil {
+			t.Fatal("expected invalid queue size error")
+		}
+	})
+
+	t.Run("custom stack options and dns clone", func(t *testing.T) {
+		dns := []netip.Addr{netip.MustParseAddr("1.1.1.1")}
+		stackOptions := defaultStackOptions()
+		stackOptions.TransportProtocols = []stack.TransportProtocolFactory{tcp.NewProtocol}
+
+		dev, ns, err := CreateNetTUNWithOptions(CreateNetTUNOptions{
+			LocalAddresses: []netip.Addr{netip.MustParseAddr("10.0.0.1")},
+			DNSServers:     dns,
+			MTU:            1400,
+			StackOptions:   &stackOptions,
+			DisableTCPSACK: true,
+		})
+		if err != nil {
+			t.Fatalf("CreateNetTUNWithOptions unexpected error: %v", err)
+		}
+		defer func() { _ = dev.Close() }()
+
+		if mtu, err := dev.MTU(); err != nil || mtu != 1400 {
+			t.Fatalf("MTU = %d, err=%v, want 1400,nil", mtu, err)
+		}
+		if len(ns.dnsServers) != 1 || ns.dnsServers[0] != dns[0] {
+			t.Fatalf("dnsServers = %v, want cloned value %v", ns.dnsServers, dns)
+		}
+		dns[0] = netip.MustParseAddr("8.8.8.8")
+		if ns.dnsServers[0] == dns[0] {
+			t.Fatal("dnsServers should be cloned from caller slice")
+		}
+	})
+}
+
+// TestPartitionDialAddrs 验证 TCP 双栈地址按首地址族进行 primary/fallback 分组。
+func TestPartitionDialAddrs(t *testing.T) {
+	t.Parallel()
+
+	v6a := netip.MustParseAddrPort("[::1]:80")
+	v6b := netip.MustParseAddrPort("[2001:db8::1]:80")
+	v4a := netip.MustParseAddrPort("127.0.0.1:80")
+	v4b := netip.MustParseAddrPort("192.0.2.1:80")
+
+	tests := []struct {
+		name       string
+		proto      string
+		acceptV4   bool
+		acceptV6   bool
+		dialer     *Dialer
+		addrs      []netip.AddrPort
+		wantPrim   []netip.AddrPort
+		wantFall   []netip.AddrPort
+		wantEnable bool
+	}{
+		{
+			name:       "disabled for udp",
+			proto:      "udp",
+			acceptV4:   true,
+			acceptV6:   true,
+			dialer:     &Dialer{},
+			addrs:      []netip.AddrPort{v6a, v4a},
+			wantEnable: false,
+		},
+		{
+			name:       "disabled by negative fallback",
+			proto:      "tcp",
+			acceptV4:   true,
+			acceptV6:   true,
+			dialer:     &Dialer{FallbackDelay: -1},
+			addrs:      []netip.AddrPort{v6a, v4a},
+			wantEnable: false,
+		},
+		{
+			name:       "first address ipv6",
+			proto:      "tcp",
+			acceptV4:   true,
+			acceptV6:   true,
+			dialer:     &Dialer{},
+			addrs:      []netip.AddrPort{v6a, v6b, v4a, v4b},
+			wantPrim:   []netip.AddrPort{v6a, v6b},
+			wantFall:   []netip.AddrPort{v4a, v4b},
+			wantEnable: true,
+		},
+		{
+			name:       "first address ipv4",
+			proto:      "tcp",
+			acceptV4:   true,
+			acceptV6:   true,
+			dialer:     &Dialer{},
+			addrs:      []netip.AddrPort{v4a, v4b, v6a},
+			wantPrim:   []netip.AddrPort{v4a, v4b},
+			wantFall:   []netip.AddrPort{v6a},
+			wantEnable: true,
+		},
+		{
+			name:       "single family only",
+			proto:      "tcp",
+			acceptV4:   true,
+			acceptV6:   false,
+			dialer:     &Dialer{},
+			addrs:      []netip.AddrPort{v4a, v4b},
+			wantEnable: false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			prim, fall, ok := partitionDialAddrs(tt.proto, tt.acceptV4, tt.acceptV6, tt.addrs, tt.dialer)
+			if ok != tt.wantEnable {
+				t.Fatalf("partitionDialAddrs ok = %v, want %v", ok, tt.wantEnable)
+			}
+			if !ok {
+				return
+			}
+			if len(prim) != len(tt.wantPrim) || len(fall) != len(tt.wantFall) {
+				t.Fatalf("partitionDialAddrs lengths = (%d,%d), want (%d,%d)", len(prim), len(fall), len(tt.wantPrim), len(tt.wantFall))
+			}
+			for i := range prim {
+				if prim[i] != tt.wantPrim[i] {
+					t.Fatalf("primary[%d] = %v, want %v", i, prim[i], tt.wantPrim[i])
+				}
+			}
+			for i := range fall {
+				if fall[i] != tt.wantFall[i] {
+					t.Fatalf("fallback[%d] = %v, want %v", i, fall[i], tt.wantFall[i])
+				}
+			}
+		})
+	}
 }

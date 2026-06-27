@@ -53,7 +53,28 @@ type netTun struct {
 
 type Net netTun
 
+const defaultPacketQueueSize = 1024
+
 var errNilDialer = errors.New("netstack: nil Dialer")
+
+// CreateNetTUNOptions 定义创建 netstack TUN 设备时的可选参数。
+//
+// 若 StackOptions 为 nil，则使用包内默认配置；若显式提供，则调用方需要自行确保
+// 所需的 network / transport protocols 已完整注册。
+type CreateNetTUNOptions struct {
+	// LocalAddresses 是创建时绑定到虚拟网卡上的本地地址列表。
+	LocalAddresses []netip.Addr
+	// DNSServers 是内建解析器使用的 DNS 服务器列表。
+	DNSServers []netip.Addr
+	// MTU 指定虚拟网卡的最大传输单元，必须大于 0。
+	MTU int
+	// PacketQueueSize 指定链路层收发队列深度；零值表示使用默认值。
+	PacketQueueSize int
+	// StackOptions 允许调用方覆盖默认的 gVisor stack 配置。
+	StackOptions *stack.Options
+	// DisableTCPSACK 控制是否关闭默认开启的 TCP SACK。
+	DisableTCPSACK bool
+}
 
 // Dialer 是绑定到当前 Net 的拨号器，提供类似 net.Dialer 的超时与本地绑定能力。
 //
@@ -69,6 +90,10 @@ type Dialer struct {
 	Timeout time.Duration
 	// Deadline 指定拨号截止时间；若早于 Timeout 计算出的截止时间，则优先生效。
 	Deadline time.Time
+	// FallbackDelay 指定双栈 TCP 拨号时，主地址族领先多长时间后启动 fallback。
+	//
+	// 零值表示使用默认值 300ms；负值表示禁用 fast fallback。
+	FallbackDelay time.Duration
 }
 
 // NewDialer 返回一个绑定到当前 Net 的拨号器。
@@ -88,12 +113,23 @@ func (d *Dialer) DialContext(ctx context.Context, network, address string) (net.
 	dialCtx, cancel := d.context(ctx)
 	defer cancel()
 
-	return d.net.dialContext(dialCtx, network, address, d.LocalAddr)
+	return d.net.dialContext(dialCtx, network, address, d.LocalAddr, d)
 }
 
 // Dial 使用 background context 建立连接。
 func (d *Dialer) Dial(network, address string) (net.Conn, error) {
 	return d.DialContext(context.Background(), network, address)
+}
+
+func (d *Dialer) dualStack() bool {
+	return d.FallbackDelay >= 0
+}
+
+func (d *Dialer) fallbackDelay() time.Duration {
+	if d.FallbackDelay > 0 {
+		return d.FallbackDelay
+	}
+	return 300 * time.Millisecond
 }
 
 func (d *Dialer) context(ctx context.Context) (context.Context, context.CancelFunc) {
@@ -188,31 +224,61 @@ func (d *deadlineTimer) SetDeadline(t time.Time) error {
 	return nil
 }
 
-func CreateNetTUN(localAddresses, dnsServers []netip.Addr, mtu int) (tun.Device, *Net, error) {
-	opts := stack.Options{
+func defaultStackOptions() stack.Options {
+	return stack.Options{
 		NetworkProtocols:   []stack.NetworkProtocolFactory{ipv4.NewProtocol, ipv6.NewProtocol},
 		TransportProtocols: []stack.TransportProtocolFactory{tcp.NewProtocol, udp.NewProtocol, icmp.NewProtocol6, icmp.NewProtocol4},
 		HandleLocal:        true,
 	}
+}
+
+// CreateNetTUN 使用默认配置创建一个内存中的 TUN 设备与配套 netstack。
+func CreateNetTUN(localAddresses, dnsServers []netip.Addr, mtu int) (tun.Device, *Net, error) {
+	return CreateNetTUNWithOptions(CreateNetTUNOptions{
+		LocalAddresses: localAddresses,
+		DNSServers:     dnsServers,
+		MTU:            mtu,
+	})
+}
+
+// CreateNetTUNWithOptions 使用可配置选项创建一个内存中的 TUN 设备与配套 netstack。
+func CreateNetTUNWithOptions(options CreateNetTUNOptions) (tun.Device, *Net, error) {
+	if options.MTU <= 0 {
+		return nil, nil, fmt.Errorf("CreateNetTUN: MTU must be positive, got %d", options.MTU)
+	}
+	queueSize := options.PacketQueueSize
+	if queueSize == 0 {
+		queueSize = defaultPacketQueueSize
+	}
+	if queueSize < 0 {
+		return nil, nil, fmt.Errorf("CreateNetTUN: PacketQueueSize must be non-negative, got %d", queueSize)
+	}
+
+	opts := defaultStackOptions()
+	if options.StackOptions != nil {
+		opts = *options.StackOptions
+	}
 	dev := &netTun{
-		ep:             channel.New(1024, uint32(mtu), ""),
+		ep:             channel.New(queueSize, uint32(options.MTU), ""),
 		stack:          stack.New(opts),
 		events:         make(chan tun.Event, 10),
 		incomingPacket: make(chan *buffer.View),
-		dnsServers:     dnsServers,
-		mtu:            mtu,
+		dnsServers:     append([]netip.Addr(nil), options.DNSServers...),
+		mtu:            options.MTU,
 	}
-	sackEnabledOpt := tcpip.TCPSACKEnabled(true) // TCP SACK is disabled by default
-	tcpipErr := dev.stack.SetTransportProtocolOption(tcp.ProtocolNumber, &sackEnabledOpt)
-	if tcpipErr != nil {
-		return nil, nil, fmt.Errorf("could not enable TCP SACK: %v", tcpipErr)
+	if !options.DisableTCPSACK {
+		sackEnabledOpt := tcpip.TCPSACKEnabled(true) // TCP SACK is disabled by default
+		tcpipErr := dev.stack.SetTransportProtocolOption(tcp.ProtocolNumber, &sackEnabledOpt)
+		if tcpipErr != nil {
+			return nil, nil, fmt.Errorf("could not enable TCP SACK: %v", tcpipErr)
+		}
 	}
 	dev.notifyHandle = dev.ep.AddNotify(dev)
-	tcpipErr = dev.stack.CreateNIC(1, dev.ep)
+	tcpipErr := dev.stack.CreateNIC(1, dev.ep)
 	if tcpipErr != nil {
 		return nil, nil, fmt.Errorf("CreateNIC: %v", tcpipErr)
 	}
-	for _, ip := range localAddresses {
+	for _, ip := range options.LocalAddresses {
 		var protoNumber tcpip.NetworkProtocolNumber
 		if ip.Is4() {
 			protoNumber = ipv4.ProtocolNumber
@@ -386,6 +452,13 @@ func splitHostZone(host string) string {
 		return host[:zidx]
 	}
 	return host
+}
+
+func splitHostZoneInfo(host string) (name, zone string) {
+	if zidx := strings.LastIndexByte(host, '%'); zidx != -1 {
+		return host[:zidx], host[zidx+1:]
+	}
+	return host, ""
 }
 
 func parseListenAddr(network, address string, acceptV4, acceptV6 bool, hasV4, hasV6 bool) (tcpip.FullAddress, tcpip.NetworkProtocolNumber, error) {
@@ -849,6 +922,158 @@ var (
 
 func (net *Net) LookupHost(host string) (addrs []string, err error) {
 	return net.LookupContextHost(context.Background(), host)
+}
+
+func ipNetworkFor(acceptV4, acceptV6 bool) string {
+	switch {
+	case acceptV4 && acceptV6:
+		return "ip"
+	case acceptV4:
+		return "ip4"
+	default:
+		return "ip6"
+	}
+}
+
+func cloneIP(addr netip.Addr) net.IP {
+	return append(net.IP(nil), addr.AsSlice()...)
+}
+
+func parsePort(network, service string) (int, error) {
+	port, err := strconv.Atoi(service)
+	if err == nil {
+		if port < 0 || port > 65535 {
+			return 0, errNumericPort
+		}
+		return port, nil
+	}
+
+	port, err = net.LookupPort(network, service)
+	if err != nil {
+		return 0, err
+	}
+	if port < 0 || port > 65535 {
+		return 0, errNumericPort
+	}
+	return port, nil
+}
+
+func (tnet *Net) resolveNetIP(ctx context.Context, network, host string) (netip.Addr, string, error) {
+	if ctx == nil {
+		panic("nil context")
+	}
+
+	name, zone := splitHostZoneInfo(host)
+	if ip, err := netip.ParseAddr(name); err == nil {
+		switch network {
+		case "ip":
+			return ip, zone, nil
+		case "ip4":
+			if ip.Is4() {
+				return ip, zone, nil
+			}
+		case "ip6":
+			if ip.Is6() {
+				return ip, zone, nil
+			}
+		default:
+			return netip.Addr{}, "", net.UnknownNetworkError(network)
+		}
+		return netip.Addr{}, "", &net.DNSError{Err: errNoSuchHost.Error(), Name: host, IsNotFound: true}
+	}
+
+	addrs, err := tnet.LookupNetIP(ctx, network, name)
+	if err != nil {
+		return netip.Addr{}, "", err
+	}
+	return addrs[0], "", nil
+}
+
+// ResolveIPAddr 解析 IP 地址，语义与 net.ResolveIPAddr 对齐。
+func (tnet *Net) ResolveIPAddr(network, address string) (*net.IPAddr, error) {
+	ip, zone, err := tnet.resolveNetIP(context.Background(), network, address)
+	if err != nil {
+		return nil, err
+	}
+	return &net.IPAddr{IP: cloneIP(ip), Zone: zone}, nil
+}
+
+// ResolveTCPAddr 解析 TCP 地址，语义与 net.ResolveTCPAddr 对齐。
+func (tnet *Net) ResolveTCPAddr(network, address string) (*net.TCPAddr, error) {
+	proto, acceptV4, acceptV6, err := parseNetwork(network)
+	if err != nil {
+		return nil, err
+	}
+	if proto != "tcp" {
+		return nil, net.UnknownNetworkError(network)
+	}
+
+	host, service, err := net.SplitHostPort(address)
+	if err != nil {
+		return nil, err
+	}
+	port, err := parsePort(network, service)
+	if err != nil {
+		return nil, err
+	}
+	if host == "" {
+		return &net.TCPAddr{Port: port}, nil
+	}
+
+	ip, zone, err := tnet.resolveNetIP(context.Background(), ipNetworkFor(acceptV4, acceptV6), host)
+	if err != nil {
+		return nil, err
+	}
+	return &net.TCPAddr{IP: cloneIP(ip), Port: port, Zone: zone}, nil
+}
+
+// ResolveUDPAddr 解析 UDP 地址，语义与 net.ResolveUDPAddr 对齐。
+func (tnet *Net) ResolveUDPAddr(network, address string) (*net.UDPAddr, error) {
+	proto, acceptV4, acceptV6, err := parseNetwork(network)
+	if err != nil {
+		return nil, err
+	}
+	if proto != "udp" {
+		return nil, net.UnknownNetworkError(network)
+	}
+
+	host, service, err := net.SplitHostPort(address)
+	if err != nil {
+		return nil, err
+	}
+	port, err := parsePort(network, service)
+	if err != nil {
+		return nil, err
+	}
+	if host == "" {
+		return &net.UDPAddr{Port: port}, nil
+	}
+
+	ip, zone, err := tnet.resolveNetIP(context.Background(), ipNetworkFor(acceptV4, acceptV6), host)
+	if err != nil {
+		return nil, err
+	}
+	return &net.UDPAddr{IP: cloneIP(ip), Port: port, Zone: zone}, nil
+}
+
+// ResolvePingAddr 解析 ping 地址，供 DialPing / ListenPing 等接口复用。
+func (tnet *Net) ResolvePingAddr(network, address string) (*PingAddr, error) {
+	proto, acceptV4, acceptV6, err := parseNetwork(network)
+	if err != nil {
+		return nil, err
+	}
+	if proto != "ping" {
+		return nil, net.UnknownNetworkError(network)
+	}
+	if address == "" {
+		return nil, errMissingAddress
+	}
+
+	ip, _, err := tnet.resolveNetIP(context.Background(), ipNetworkFor(acceptV4, acceptV6), address)
+	if err != nil {
+		return nil, err
+	}
+	return &PingAddr{addr: ip}, nil
 }
 
 // Listen 提供与 net.Listen 对齐的标准库风格入口，目前支持 tcp/tcp4/tcp6。
@@ -1349,13 +1574,42 @@ func partialDeadline(now, deadline time.Time, addrsRemaining int) (time.Time, er
 	return now.Add(timeout), nil
 }
 
+func partitionAddrPorts(addrs []netip.AddrPort, strategy func(netip.AddrPort) bool) (primaries, fallbacks []netip.AddrPort) {
+	var primaryLabel bool
+	for i, addr := range addrs {
+		label := strategy(addr)
+		if i == 0 || label == primaryLabel {
+			primaryLabel = label
+			primaries = append(primaries, addr)
+		} else {
+			fallbacks = append(fallbacks, addr)
+		}
+	}
+	return primaries, fallbacks
+}
+
+func isIPv4AddrPort(addr netip.AddrPort) bool {
+	return addr.IsValid() && addr.Addr().Is4()
+}
+
+func partitionDialAddrs(proto string, acceptV4, acceptV6 bool, addrs []netip.AddrPort, dialer *Dialer) (primaries, fallbacks []netip.AddrPort, ok bool) {
+	if proto != "tcp" || dialer == nil || !dialer.dualStack() || !acceptV4 || !acceptV6 {
+		return nil, nil, false
+	}
+	primaries, fallbacks = partitionAddrPorts(addrs, isIPv4AddrPort)
+	if len(fallbacks) == 0 {
+		return nil, nil, false
+	}
+	return primaries, fallbacks, true
+}
+
 var protoSplitter = regexp.MustCompile(`^(tcp|udp|ping)(4|6)?$`)
 
 func (tnet *Net) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
-	return tnet.dialContext(ctx, network, address, nil)
+	return tnet.dialContext(ctx, network, address, nil, nil)
 }
 
-func (tnet *Net) dialContext(ctx context.Context, network, address string, localAddr net.Addr) (net.Conn, error) {
+func (tnet *Net) dialContext(ctx context.Context, network, address string, localAddr net.Addr, dialer *Dialer) (net.Conn, error) {
 	if ctx == nil {
 		panic("nil context")
 	}
@@ -1393,6 +1647,57 @@ func (tnet *Net) dialContext(ctx context.Context, network, address string, local
 		return nil, &net.OpError{Op: "dial", Err: errNoSuitableAddress}
 	}
 
+	if primaries, fallbacks, ok := partitionDialAddrs(proto, acceptV4, acceptV6, addrs, dialer); ok {
+		return tnet.dialParallel(ctx, network, localAddr, proto, primaries, fallbacks, dialer)
+	}
+
+	return tnet.dialSerial(ctx, network, localAddr, proto, addrs)
+}
+
+func (tnet *Net) dialOne(ctx context.Context, network string, localAddr net.Addr, proto string, addr netip.AddrPort) (net.Conn, error) {
+	var err error
+	var c net.Conn
+	switch proto {
+	case "tcp":
+		var localFull tcpip.FullAddress
+		var hasLocal bool
+		localFull, hasLocal, err = localAddrToTCPFullAddress(network, localAddr, addr.Addr())
+		if err == nil {
+			remoteFull, pn := convertToFullAddr(addr)
+			if hasLocal {
+				c, err = gonet.DialTCPWithBind(ctx, tnet.stack, localFull, remoteFull, pn)
+			} else {
+				c, err = gonet.DialContextTCP(ctx, tnet.stack, remoteFull, pn)
+			}
+		}
+	case "udp":
+		var localAP netip.AddrPort
+		var hasLocal bool
+		localAP, hasLocal, err = localAddrToUDPAddrPort(network, localAddr, addr.Addr())
+		if err == nil {
+			if hasLocal {
+				c, err = tnet.DialUDPAddrPort(localAP, addr)
+			} else {
+				c, err = tnet.DialUDPAddrPort(netip.AddrPort{}, addr)
+			}
+		}
+	case "ping":
+		var localIP netip.Addr
+		var hasLocal bool
+		localIP, hasLocal, err = localAddrToPingAddr(network, localAddr, addr.Addr())
+		if err == nil {
+			if !hasLocal {
+				localIP = netip.Addr{}
+			}
+			c, err = tnet.DialPingAddr(localIP, addr.Addr())
+		}
+	default:
+		err = net.UnknownNetworkError(network)
+	}
+	return c, err
+}
+
+func (tnet *Net) dialSerial(ctx context.Context, network string, localAddr net.Addr, proto string, addrs []netip.AddrPort) (net.Conn, error) {
 	var firstErr error
 	for i, addr := range addrs {
 		select {
@@ -1423,42 +1728,7 @@ func (tnet *Net) dialContext(ctx context.Context, network, address string, local
 			}
 		}
 
-		var c net.Conn
-		switch proto {
-		case "tcp":
-			var localFull tcpip.FullAddress
-			var hasLocal bool
-			localFull, hasLocal, err = localAddrToTCPFullAddress(network, localAddr, addr.Addr())
-			if err == nil {
-				remoteFull, pn := convertToFullAddr(addr)
-				if hasLocal {
-					c, err = gonet.DialTCPWithBind(dialCtx, tnet.stack, localFull, remoteFull, pn)
-				} else {
-					c, err = gonet.DialContextTCP(dialCtx, tnet.stack, remoteFull, pn)
-				}
-			}
-		case "udp":
-			var localAP netip.AddrPort
-			var hasLocal bool
-			localAP, hasLocal, err = localAddrToUDPAddrPort(network, localAddr, addr.Addr())
-			if err == nil {
-				if hasLocal {
-					c, err = tnet.DialUDPAddrPort(localAP, addr)
-				} else {
-					c, err = tnet.DialUDPAddrPort(netip.AddrPort{}, addr)
-				}
-			}
-		case "ping":
-			var localIP netip.Addr
-			var hasLocal bool
-			localIP, hasLocal, err = localAddrToPingAddr(network, localAddr, addr.Addr())
-			if err == nil {
-				if !hasLocal {
-					localIP = netip.Addr{}
-				}
-				c, err = tnet.DialPingAddr(localIP, addr.Addr())
-			}
-		}
+		c, err := tnet.dialOne(dialCtx, network, localAddr, proto, addr)
 		if err == nil {
 			return c, nil
 		}
@@ -1470,6 +1740,84 @@ func (tnet *Net) dialContext(ctx context.Context, network, address string, local
 		firstErr = &net.OpError{Op: "dial", Err: errMissingAddress}
 	}
 	return nil, firstErr
+}
+
+func (tnet *Net) dialParallel(ctx context.Context, network string, localAddr net.Addr, proto string, primaries, fallbacks []netip.AddrPort, dialer *Dialer) (net.Conn, error) {
+	if len(fallbacks) == 0 {
+		return tnet.dialSerial(ctx, network, localAddr, proto, primaries)
+	}
+
+	returned := make(chan struct{})
+	defer close(returned)
+
+	type dialResult struct {
+		conn    net.Conn
+		err     error
+		primary bool
+		done    bool
+	}
+
+	results := make(chan dialResult)
+	startRacer := func(ctx context.Context, primary bool) {
+		addrs := primaries
+		if !primary {
+			addrs = fallbacks
+		}
+		conn, err := tnet.dialSerial(ctx, network, localAddr, proto, addrs)
+		select {
+		case results <- dialResult{conn: conn, err: err, primary: primary, done: true}:
+		case <-returned:
+			if conn != nil {
+				_ = conn.Close()
+			}
+		}
+	}
+
+	var primaryRes, fallbackRes dialResult
+
+	primaryCtx, primaryCancel := context.WithCancel(ctx)
+	defer primaryCancel()
+	go startRacer(primaryCtx, true)
+
+	fallbackTimer := time.NewTimer(dialer.fallbackDelay())
+	defer fallbackTimer.Stop()
+
+	for {
+		select {
+		case <-fallbackTimer.C:
+			fallbackCtx, fallbackCancel := context.WithCancel(ctx)
+			defer fallbackCancel()
+			go startRacer(fallbackCtx, false)
+
+		case res := <-results:
+			if res.err == nil {
+				return res.conn, nil
+			}
+			if res.primary {
+				primaryRes = res
+				if fallbackRes.done {
+					return nil, primaryRes.err
+				}
+				if fallbackTimer.Stop() {
+					fallbackTimer.Reset(0)
+				}
+			} else {
+				fallbackRes = res
+				if primaryRes.done {
+					return nil, primaryRes.err
+				}
+			}
+
+		case <-ctx.Done():
+			err := ctx.Err()
+			if err == context.Canceled {
+				err = errCanceled
+			} else if err == context.DeadlineExceeded {
+				err = errTimeout
+			}
+			return nil, &net.OpError{Op: "dial", Err: err}
+		}
+	}
 }
 
 func (tnet *Net) Dial(network, address string) (net.Conn, error) {
