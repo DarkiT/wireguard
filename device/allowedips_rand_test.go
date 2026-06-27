@@ -85,11 +85,11 @@ func TestTrieRandom(t *testing.T) {
 
 	rng := rand.New(rand.NewSource(1))
 
-	for n := 0; n < NumberOfPeers; n++ {
+	for range NumberOfPeers {
 		peers = append(peers, &Peer{})
 	}
 
-	for n := 0; n < NumberOfAddresses; n++ {
+	for range NumberOfAddresses {
 		var addr4 [4]byte
 		rng.Read(addr4[:])
 		cidr := uint8(rand.Intn(32) + 1)
@@ -107,7 +107,7 @@ func TestTrieRandom(t *testing.T) {
 
 	var p int
 	for p = 0; ; p++ {
-		for n := 0; n < NumberOfTests; n++ {
+		for range NumberOfTests {
 			var addr4 [4]byte
 			rng.Read(addr4[:])
 			peer1 := slow4.Lookup(addr4[:])

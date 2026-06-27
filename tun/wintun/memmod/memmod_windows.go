@@ -67,7 +67,7 @@ func (module *Module) copySections(address uintptr, size uintptr, oldHeaders *IM
 			// Always use position from file to support alignments smaller than page size (allocation above will align to page size).
 			dest = module.codeBase + uintptr(sections[i].VirtualAddress)
 			// NOTE: On 64bit systems we truncate to 32bit here but expand again later when "PhysicalAddress" is used.
-			sections[i].SetPhysicalAddress((uint32)(dest & 0xffffffff))
+			sections[i].SetPhysicalAddress(uint32(dest & 0xffffffff))
 			dst := unsafe.Slice((*byte)(a2p(dest)), sectionSize)
 			for j := range dst {
 				dst[j] = 0
@@ -92,9 +92,10 @@ func (module *Module) copySections(address uintptr, size uintptr, oldHeaders *IM
 		memcpy(
 			module.codeBase+uintptr(sections[i].VirtualAddress),
 			address+uintptr(sections[i].PointerToRawData),
-			uintptr(sections[i].SizeOfRawData))
+			uintptr(sections[i].SizeOfRawData),
+		)
 		// NOTE: On 64bit systems we truncate to 32bit here but expand again later when "PhysicalAddress" is used.
-		sections[i].SetPhysicalAddress((uint32)(dest & 0xffffffff))
+		sections[i].SetPhysicalAddress(uint32(dest & 0xffffffff))
 	}
 
 	return nil
@@ -251,7 +252,8 @@ func (module *Module) performBaseRelocation(delta uintptr) (relocated bool, err 
 
 		relInfos := unsafe.Slice(
 			(*uint16)(a2p(uintptr(unsafe.Pointer(relocationHdr))+unsafe.Sizeof(*relocationHdr))),
-			(uintptr(relocationHdr.SizeOfBlock)-unsafe.Sizeof(*relocationHdr))/unsafe.Sizeof(uint16(0)))
+			(uintptr(relocationHdr.SizeOfBlock)-unsafe.Sizeof(*relocationHdr))/unsafe.Sizeof(uint16(0)),
+		)
 		for _, relInfo := range relInfos {
 			// The upper 4 bits define the type of relocation.
 			relType := relInfo >> 12

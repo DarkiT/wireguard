@@ -48,7 +48,7 @@ func TestWaitPool(t *testing.T) {
 			}
 		}
 	}
-	for i := 0; i < workers; i++ {
+	for range workers {
 		go func() {
 			defer wg.Done()
 			for trials.Add(-1) > 0 {
@@ -79,7 +79,7 @@ func BenchmarkWaitPool(b *testing.B) {
 	p := NewWaitPool(uint32(workers-4), func() any { return make([]byte, 16) })
 	wg.Add(workers)
 	b.ResetTimer()
-	for i := 0; i < workers; i++ {
+	for range workers {
 		go func() {
 			defer wg.Done()
 			for trials.Add(-1) > 0 {
@@ -103,7 +103,7 @@ func BenchmarkWaitPoolEmpty(b *testing.B) {
 	p := NewWaitPool(0, func() any { return make([]byte, 16) })
 	wg.Add(workers)
 	b.ResetTimer()
-	for i := 0; i < workers; i++ {
+	for range workers {
 		go func() {
 			defer wg.Done()
 			for trials.Add(-1) > 0 {
@@ -127,7 +127,7 @@ func BenchmarkSyncPool(b *testing.B) {
 	p := sync.Pool{New: func() any { return make([]byte, 16) }}
 	wg.Add(workers)
 	b.ResetTimer()
-	for i := 0; i < workers; i++ {
+	for range workers {
 		go func() {
 			defer wg.Done()
 			for trials.Add(-1) > 0 {

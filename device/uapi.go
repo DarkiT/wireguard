@@ -64,7 +64,7 @@ func (device *Device) IpcGetOperation(w io.Writer) error {
 		buf.WriteString(prefix)
 		buf.WriteByte('=')
 		const hex = "0123456789abcdef"
-		for i := 0; i < len(key); i++ {
+		for i := range len(key) {
 			buf.WriteByte(hex[key[i]>>4])
 			buf.WriteByte(hex[key[i]&0xf])
 		}

@@ -30,7 +30,8 @@ func TestRateJugglerAlignment(t *testing.T) {
 	t.Logf("Peer type size: %d, with fields:", typ.Size())
 	for i := 0; i < typ.NumField(); i++ {
 		field := typ.Field(i)
-		t.Logf("\t%30s\toffset=%3v\t(type size=%3d, align=%d)",
+		t.Logf(
+			"\t%30s\toffset=%3v\t(type size=%3d, align=%d)",
 			field.Name,
 			field.Offset,
 			field.Type.Size(),
@@ -55,7 +56,8 @@ func TestNativeTunAlignment(t *testing.T) {
 	t.Logf("Peer type size: %d, with fields:", typ.Size())
 	for i := 0; i < typ.NumField(); i++ {
 		field := typ.Field(i)
-		t.Logf("\t%30s\toffset=%3v\t(type size=%3d, align=%d)",
+		t.Logf(
+			"\t%30s\toffset=%3v\t(type size=%3d, align=%d)",
 			field.Name,
 			field.Offset,
 			field.Type.Size(),

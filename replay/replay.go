@@ -41,10 +41,9 @@ func (f *Filter) ValidateCounter(counter, limit uint64) bool {
 	indexBlock := counter >> blockBitLog
 	if counter > f.last { // move window forward
 		current := f.last >> blockBitLog
-		diff := indexBlock - current
-		if diff > ringBlocks {
-			diff = ringBlocks // cap diff to clear the whole ring
-		}
+		diff := min(indexBlock-current,
+			// cap diff to clear the whole ring
+			ringBlocks)
 		for i := current + 1; i <= current+diff; i++ {
 			f.ring[i&blockMask] = 0
 		}

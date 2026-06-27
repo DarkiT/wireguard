@@ -48,11 +48,11 @@ func benchmarkTrie(peerNumber, addressNumber, _ int, b *testing.B) {
 
 	const AddressLength = 4
 
-	for n := 0; n < peerNumber; n++ {
+	for range peerNumber {
 		peers = append(peers, &Peer{})
 	}
 
-	for n := 0; n < addressNumber; n++ {
+	for range addressNumber {
 		var addr [AddressLength]byte
 		rng.Read(addr[:])
 		cidr := uint8(rng.Uint32() % (AddressLength * 8))

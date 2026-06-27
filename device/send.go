@@ -424,10 +424,7 @@ func calculatePaddingSize(packetSize, mtu int) int {
 	if lastUnit > mtu {
 		lastUnit %= mtu
 	}
-	paddedSize := ((lastUnit + PaddingMultiple - 1) & ^(PaddingMultiple - 1))
-	if paddedSize > mtu {
-		paddedSize = mtu
-	}
+	paddedSize := min(((lastUnit + PaddingMultiple - 1) & ^(PaddingMultiple - 1)), mtu)
 	return paddedSize - lastUnit
 }
 

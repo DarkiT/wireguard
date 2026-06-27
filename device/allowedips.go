@@ -72,7 +72,7 @@ func (node *trieEntry) choose(ip []byte) byte {
 
 func (node *trieEntry) maskSelf() {
 	mask := net.CIDRMask(int(node.cidr), len(node.bits)*8)
-	for i := 0; i < len(mask); i++ {
+	for i := range mask {
 		node.bits[i] &= mask[i]
 	}
 }

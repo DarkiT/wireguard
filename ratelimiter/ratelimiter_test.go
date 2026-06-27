@@ -32,7 +32,7 @@ func TestRatelimiter(t *testing.T) {
 		)
 	}
 
-	for i := 0; i < packetsBurstable; i++ {
+	for range packetsBurstable {
 		add(result{
 			allowed: true,
 			text:    "initial burst",
@@ -57,7 +57,7 @@ func TestRatelimiter(t *testing.T) {
 
 	add(result{
 		allowed: true,
-		wait:    2 * (nano(time.Second.Nanoseconds() / packetsPerSecond)),
+		wait:    2 * nano(time.Second.Nanoseconds()/packetsPerSecond),
 		text:    "filling tokens for two packet burst",
 	})
 
