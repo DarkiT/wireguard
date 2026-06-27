@@ -758,7 +758,7 @@ func Test_handleGRO_invalidItemCsumClearsVirtioNetHdr(t *testing.T) {
 		tcp4Packet(ip4PortA, ip4PortB, header.TCPFlagAck, 100, 201),
 	}
 	// Poison the virtioNetHdr region of pkts[0] so a missing clear() is detectable.
-	for i := 0; i < virtioNetHdrLen; i++ {
+	for i := range virtioNetHdrLen {
 		pkts[0][i] = 0xAB
 	}
 

@@ -915,10 +915,7 @@ func gsoSplit(in []byte, hdr virtioNetHdr, outBuffs [][]byte, sizes []int, outOf
 		if i == len(outBuffs) {
 			return i - 1, ErrTooManySegments
 		}
-		nextSegmentEnd := nextSegmentDataAt + int(hdr.gsoSize)
-		if nextSegmentEnd > len(in) {
-			nextSegmentEnd = len(in)
-		}
+		nextSegmentEnd := min(nextSegmentDataAt+int(hdr.gsoSize), len(in))
 		segmentDataLen := nextSegmentEnd - nextSegmentDataAt
 		totalLen := int(hdr.hdrLen) + segmentDataLen
 		sizes[i] = totalLen

@@ -1,3 +1,5 @@
+//go:build windows
+
 // Copyright 2021 PairMesh, Inc.
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
@@ -14,7 +16,7 @@
 
 package embed
 
-// DLLBytes returns the ddl content bytes embeded in the binary distribution.
+// DLLBytes returns the DLL content bytes embedded in the binary distribution.
 func DLLBytes() []byte {
 	return ddlContent
 }
