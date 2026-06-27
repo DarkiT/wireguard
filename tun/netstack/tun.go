@@ -19,6 +19,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -51,6 +52,141 @@ type netTun struct {
 }
 
 type Net netTun
+
+var errNilDialer = errors.New("netstack: nil Dialer")
+
+// Dialer 是绑定到当前 Net 的拨号器，提供类似 net.Dialer 的超时与本地绑定能力。
+//
+// LocalAddr 在不同网络下支持的类型如下：
+//   - tcp/tcp4/tcp6: *net.TCPAddr
+//   - udp/udp4/udp6: *net.UDPAddr
+//   - ping/ping4/ping6: *PingAddr 或 *net.IPAddr
+type Dialer struct {
+	net *Net
+	// LocalAddr 指定拨号时使用的本地绑定地址。
+	LocalAddr net.Addr
+	// Timeout 限制单次拨号允许消耗的总时长；零值表示不额外设置超时。
+	Timeout time.Duration
+	// Deadline 指定拨号截止时间；若早于 Timeout 计算出的截止时间，则优先生效。
+	Deadline time.Time
+}
+
+// NewDialer 返回一个绑定到当前 Net 的拨号器。
+func (net *Net) NewDialer() *Dialer {
+	return &Dialer{net: net}
+}
+
+// DialContext 使用 Dialer 配置在当前 Net 上建立连接。
+func (d *Dialer) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
+	if ctx == nil {
+		panic("nil context")
+	}
+	if d == nil || d.net == nil {
+		return nil, errNilDialer
+	}
+
+	dialCtx, cancel := d.context(ctx)
+	defer cancel()
+
+	return d.net.dialContext(dialCtx, network, address, d.LocalAddr)
+}
+
+// Dial 使用 background context 建立连接。
+func (d *Dialer) Dial(network, address string) (net.Conn, error) {
+	return d.DialContext(context.Background(), network, address)
+}
+
+func (d *Dialer) context(ctx context.Context) (context.Context, context.CancelFunc) {
+	deadline := d.Deadline
+	if d.Timeout > 0 {
+		timeoutDeadline := time.Now().Add(d.Timeout)
+		if deadline.IsZero() || timeoutDeadline.Before(deadline) {
+			deadline = timeoutDeadline
+		}
+	}
+	if deadline.IsZero() {
+		return ctx, func() {}
+	}
+	return context.WithDeadline(ctx, deadline)
+}
+
+type deadlineTimer struct {
+	mu sync.Mutex
+
+	readTimer     *time.Timer
+	readCancelCh  chan struct{}
+	writeTimer    *time.Timer
+	writeCancelCh chan struct{}
+}
+
+func (d *deadlineTimer) init() {
+	d.readCancelCh = make(chan struct{})
+	d.writeCancelCh = make(chan struct{})
+}
+
+func (d *deadlineTimer) readCancel() <-chan struct{} {
+	d.mu.Lock()
+	c := d.readCancelCh
+	d.mu.Unlock()
+	return c
+}
+
+func (d *deadlineTimer) writeCancel() <-chan struct{} {
+	d.mu.Lock()
+	c := d.writeCancelCh
+	d.mu.Unlock()
+	return c
+}
+
+func (d *deadlineTimer) setDeadline(cancelCh *chan struct{}, timer **time.Timer, t time.Time) {
+	if *timer != nil && !(*timer).Stop() {
+		*cancelCh = make(chan struct{})
+	}
+
+	select {
+	case <-*cancelCh:
+		*cancelCh = make(chan struct{})
+	default:
+	}
+
+	if t.IsZero() {
+		*timer = nil
+		return
+	}
+
+	timeout := t.Sub(time.Now())
+	if timeout <= 0 {
+		close(*cancelCh)
+		return
+	}
+
+	ch := *cancelCh
+	*timer = time.AfterFunc(timeout, func() {
+		close(ch)
+	})
+}
+
+func (d *deadlineTimer) SetReadDeadline(t time.Time) error {
+	d.mu.Lock()
+	d.setDeadline(&d.readCancelCh, &d.readTimer, t)
+	d.mu.Unlock()
+	return nil
+}
+
+func (d *deadlineTimer) SetWriteDeadline(t time.Time) error {
+	d.mu.Lock()
+	d.setDeadline(&d.writeCancelCh, &d.writeTimer, t)
+	d.mu.Unlock()
+	return nil
+}
+
+func (d *deadlineTimer) SetDeadline(t time.Time) error {
+	d.mu.Lock()
+	d.setDeadline(&d.readCancelCh, &d.readTimer, t)
+	d.setDeadline(&d.writeCancelCh, &d.writeTimer, t)
+	d.mu.Unlock()
+	return nil
+}
 
 func CreateNetTUN(localAddresses, dnsServers []netip.Addr, mtu int) (tun.Device, *Net, error) {
 	opts := stack.Options{
@@ -191,18 +327,188 @@ func (tun *netTun) BatchSize() int {
 	return 1
 }
 
-func convertToFullAddr(endpoint netip.AddrPort) (tcpip.FullAddress, tcpip.NetworkProtocolNumber) {
-	var protoNumber tcpip.NetworkProtocolNumber
-	if endpoint.Addr().Is4() {
-		protoNumber = ipv4.ProtocolNumber
-	} else {
-		protoNumber = ipv6.ProtocolNumber
+func protocolNumberForAddr(addr netip.Addr) tcpip.NetworkProtocolNumber {
+	if addr.Is4() {
+		return ipv4.ProtocolNumber
 	}
+	return ipv6.ProtocolNumber
+}
+
+func convertToFullAddr(endpoint netip.AddrPort) (tcpip.FullAddress, tcpip.NetworkProtocolNumber) {
+	protoNumber := protocolNumberForAddr(endpoint.Addr())
 	return tcpip.FullAddress{
 		NIC:  1,
 		Addr: tcpip.AddrFromSlice(endpoint.Addr().AsSlice()),
 		Port: endpoint.Port(),
 	}, protoNumber
+}
+
+func addrPortToFullAddr(endpoint netip.AddrPort) tcpip.FullAddress {
+	addr := tcpip.FullAddress{NIC: 1, Port: endpoint.Port()}
+	if endpoint.IsValid() {
+		addr.Addr = tcpip.AddrFromSlice(endpoint.Addr().AsSlice())
+	}
+	return addr
+}
+
+func chooseProtocol(acceptV4, acceptV6, hasV4, hasV6 bool) (tcpip.NetworkProtocolNumber, error) {
+	switch {
+	case acceptV4 && hasV4 && (!acceptV6 || !hasV6):
+		return ipv4.ProtocolNumber, nil
+	case acceptV6 && hasV6:
+		return ipv6.ProtocolNumber, nil
+	case acceptV4 && hasV4:
+		return ipv4.ProtocolNumber, nil
+	case acceptV6 && !acceptV4:
+		return ipv6.ProtocolNumber, nil
+	case acceptV4 && !acceptV6:
+		return ipv4.ProtocolNumber, nil
+	default:
+		return 0, errNoSuitableAddress
+	}
+}
+
+func parseNetwork(network string) (proto string, acceptV4, acceptV6 bool, err error) {
+	matches := protoSplitter.FindStringSubmatch(network)
+	if matches == nil {
+		return "", false, false, net.UnknownNetworkError(network)
+	}
+	proto = matches[1]
+	if len(matches[2]) == 0 {
+		return proto, true, true, nil
+	}
+	acceptV4 = matches[2][0] == '4'
+	return proto, acceptV4, !acceptV4, nil
+}
+
+func splitHostZone(host string) string {
+	if zidx := strings.LastIndexByte(host, '%'); zidx != -1 {
+		return host[:zidx]
+	}
+	return host
+}
+
+func parseListenAddr(network, address string, acceptV4, acceptV6 bool, hasV4, hasV6 bool) (tcpip.FullAddress, tcpip.NetworkProtocolNumber, error) {
+	host, sport, err := net.SplitHostPort(address)
+	if err != nil {
+		return tcpip.FullAddress{}, 0, err
+	}
+	port, err := strconv.Atoi(sport)
+	if err != nil || port < 0 || port > 65535 {
+		return tcpip.FullAddress{}, 0, errNumericPort
+	}
+
+	fa := tcpip.FullAddress{NIC: 1, Port: uint16(port)}
+	if host == "" {
+		pn, err := chooseProtocol(acceptV4, acceptV6, hasV4, hasV6)
+		if err != nil {
+			return tcpip.FullAddress{}, 0, err
+		}
+		if pn == ipv4.ProtocolNumber {
+			fa.Addr = tcpip.AddrFromSlice(netip.IPv4Unspecified().AsSlice())
+		} else {
+			fa.Addr = tcpip.AddrFromSlice(netip.IPv6Unspecified().AsSlice())
+		}
+		return fa, pn, nil
+	}
+
+	ip, err := netip.ParseAddr(splitHostZone(host))
+	if err != nil {
+		return tcpip.FullAddress{}, 0, err
+	}
+	if ip.Is4() && !acceptV4 {
+		return tcpip.FullAddress{}, 0, errNoSuitableAddress
+	}
+	if ip.Is6() && !acceptV6 {
+		return tcpip.FullAddress{}, 0, errNoSuitableAddress
+	}
+	fa.Addr = tcpip.AddrFromSlice(ip.AsSlice())
+	return fa, protocolNumberForAddr(ip), nil
+}
+
+func localAddrToTCPFullAddress(network string, addr net.Addr, remote netip.Addr) (tcpip.FullAddress, bool, error) {
+	if addr == nil {
+		return tcpip.FullAddress{}, false, nil
+	}
+	tcpAddr, ok := addr.(*net.TCPAddr)
+	if !ok {
+		return tcpip.FullAddress{}, false, fmt.Errorf("%s local address must be *net.TCPAddr, got %T", network, addr)
+	}
+	if tcpAddr.Port < 0 || tcpAddr.Port > 65535 {
+		return tcpip.FullAddress{}, false, errNumericPort
+	}
+	fa := tcpip.FullAddress{NIC: 1, Port: uint16(tcpAddr.Port)}
+	if len(tcpAddr.IP) == 0 || tcpAddr.IP.IsUnspecified() {
+		return fa, true, nil
+	}
+	ip, ok := netip.AddrFromSlice(tcpAddr.IP)
+	if !ok {
+		return tcpip.FullAddress{}, false, fmt.Errorf("%s local address is invalid", network)
+	}
+	if (remote.Is4() && !ip.Is4()) || (remote.Is6() && !ip.Is6()) {
+		return tcpip.FullAddress{}, false, fmt.Errorf("%s local address family does not match remote", network)
+	}
+	fa.Addr = tcpip.AddrFromSlice(ip.AsSlice())
+	return fa, true, nil
+}
+
+func localAddrToUDPAddrPort(network string, addr net.Addr, remote netip.Addr) (netip.AddrPort, bool, error) {
+	if addr == nil {
+		return netip.AddrPort{}, false, nil
+	}
+	udpAddr, ok := addr.(*net.UDPAddr)
+	if !ok {
+		return netip.AddrPort{}, false, fmt.Errorf("%s local address must be *net.UDPAddr, got %T", network, addr)
+	}
+	if udpAddr.Port < 0 || udpAddr.Port > 65535 {
+		return netip.AddrPort{}, false, errNumericPort
+	}
+	if len(udpAddr.IP) == 0 || udpAddr.IP.IsUnspecified() {
+		return netip.AddrPortFrom(netip.Addr{}, uint16(udpAddr.Port)), true, nil
+	}
+	ip, ok := netip.AddrFromSlice(udpAddr.IP)
+	if !ok {
+		return netip.AddrPort{}, false, fmt.Errorf("%s local address is invalid", network)
+	}
+	if (remote.Is4() && !ip.Is4()) || (remote.Is6() && !ip.Is6()) {
+		return netip.AddrPort{}, false, fmt.Errorf("%s local address family does not match remote", network)
+	}
+	return netip.AddrPortFrom(ip, uint16(udpAddr.Port)), true, nil
+}
+
+func localAddrToPingAddr(network string, addr net.Addr, remote netip.Addr) (netip.Addr, bool, error) {
+	if addr == nil {
+		return netip.Addr{}, false, nil
+	}
+	var ip netip.Addr
+	switch v := addr.(type) {
+	case *PingAddr:
+		ip = v.addr
+	case *net.IPAddr:
+		if len(v.IP) == 0 || v.IP.IsUnspecified() {
+			if remote.Is4() {
+				return netip.IPv4Unspecified(), true, nil
+			}
+			return netip.IPv6Unspecified(), true, nil
+		}
+		var ok bool
+		ip, ok = netip.AddrFromSlice(v.IP)
+		if !ok {
+			return netip.Addr{}, false, fmt.Errorf("%s local address is invalid", network)
+		}
+	default:
+		return netip.Addr{}, false, fmt.Errorf("%s local address must be *PingAddr or *net.IPAddr, got %T", network, addr)
+	}
+	if !ip.IsValid() || ip.IsUnspecified() {
+		if remote.Is4() {
+			return netip.IPv4Unspecified(), true, nil
+		}
+		return netip.IPv6Unspecified(), true, nil
+	}
+	if (remote.Is4() && !ip.Is4()) || (remote.Is6() && !ip.Is6()) {
+		return netip.Addr{}, false, fmt.Errorf("%s local address family does not match remote", network)
+	}
+	return ip, true, nil
 }
 
 func (net *Net) DialContextTCPAddrPort(ctx context.Context, addr netip.AddrPort) (*gonet.TCPConn, error) {
@@ -281,12 +587,62 @@ func (net *Net) ListenUDP(laddr *net.UDPAddr) (*gonet.UDPConn, error) {
 	return net.DialUDP(laddr, nil)
 }
 
+// LookupNetIP 以 netip.Addr 形式返回解析结果，接口语义与 net.Resolver.LookupNetIP 对齐。
+func (tnet *Net) LookupNetIP(ctx context.Context, network, host string) ([]netip.Addr, error) {
+	if ctx == nil {
+		panic("nil context")
+	}
+
+	switch network {
+	case "ip":
+	case "ip4":
+		if !tnet.hasV4 {
+			return nil, &net.DNSError{Err: errNoSuchHost.Error(), Name: host, IsNotFound: true}
+		}
+	case "ip6":
+		if !tnet.hasV6 {
+			return nil, &net.DNSError{Err: errNoSuchHost.Error(), Name: host, IsNotFound: true}
+		}
+	default:
+		return nil, net.UnknownNetworkError(network)
+	}
+
+	saddrs, err := tnet.LookupContextHost(ctx, host)
+	if err != nil {
+		return nil, err
+	}
+
+	addrs := make([]netip.Addr, 0, len(saddrs))
+	for _, s := range saddrs {
+		addr, err := netip.ParseAddr(s)
+		if err != nil {
+			continue
+		}
+		switch network {
+		case "ip4":
+			if !addr.Is4() {
+				continue
+			}
+		case "ip6":
+			if !addr.Is6() {
+				continue
+			}
+		}
+		addrs = append(addrs, addr)
+	}
+
+	if len(addrs) == 0 {
+		return nil, &net.DNSError{Err: errNoSuchHost.Error(), Name: host, IsNotFound: true}
+	}
+	return addrs, nil
+}
+
 type PingConn struct {
-	laddr    PingAddr
-	raddr    PingAddr
-	wq       waiter.Queue
-	ep       tcpip.Endpoint
-	deadline *time.Timer
+	laddr PingAddr
+	raddr PingAddr
+	wq    waiter.Queue
+	ep    tcpip.Endpoint
+	deadlineTimer
 }
 
 type PingAddr struct{ addr netip.Addr }
@@ -334,10 +690,9 @@ func (net *Net) DialPingAddr(laddr, raddr netip.Addr) (*PingConn, error) {
 	}
 
 	pc := &PingConn{
-		laddr:    PingAddr{laddr},
-		deadline: time.NewTimer(time.Hour << 10),
+		laddr: PingAddr{laddr},
 	}
-	pc.deadline.Stop()
+	pc.deadlineTimer.init()
 
 	ep, tcpipErr := net.stack.NewEndpoint(tn, pn, &pc.wq)
 	if tcpipErr != nil {
@@ -399,13 +754,13 @@ func (pc *PingConn) RemoteAddr() net.Addr {
 }
 
 func (pc *PingConn) Close() error {
-	pc.deadline.Reset(0)
+	_ = pc.SetDeadline(time.Now())
 	pc.ep.Close()
 	return nil
 }
 
 func (pc *PingConn) SetWriteDeadline(t time.Time) error {
-	return errors.New("not implemented")
+	return pc.deadlineTimer.SetWriteDeadline(t)
 }
 
 func (pc *PingConn) WriteTo(p []byte, addr net.Addr) (n int, err error) {
@@ -445,7 +800,7 @@ func (pc *PingConn) ReadFrom(p []byte) (n int, addr net.Addr, err error) {
 	defer pc.wq.EventUnregister(&e)
 
 	select {
-	case <-pc.deadline.C:
+	case <-pc.readCancel():
 		return 0, nil, os.ErrDeadlineExceeded
 	case <-notifyCh:
 	}
@@ -469,14 +824,11 @@ func (pc *PingConn) Read(p []byte) (n int, err error) {
 }
 
 func (pc *PingConn) SetDeadline(t time.Time) error {
-	// pc.SetWriteDeadline is unimplemented
-
-	return pc.SetReadDeadline(t)
+	return pc.deadlineTimer.SetDeadline(t)
 }
 
 func (pc *PingConn) SetReadDeadline(t time.Time) error {
-	pc.deadline.Reset(time.Until(t))
-	return nil
+	return pc.deadlineTimer.SetReadDeadline(t)
 }
 
 var (
@@ -497,6 +849,51 @@ var (
 
 func (net *Net) LookupHost(host string) (addrs []string, err error) {
 	return net.LookupContextHost(context.Background(), host)
+}
+
+// Listen 提供与 net.Listen 对齐的标准库风格入口，目前支持 tcp/tcp4/tcp6。
+func (tnet *Net) Listen(network, address string) (net.Listener, error) {
+	proto, acceptV4, acceptV6, err := parseNetwork(network)
+	if err != nil {
+		return nil, &net.OpError{Op: "listen", Err: err}
+	}
+	if proto != "tcp" {
+		return nil, &net.OpError{Op: "listen", Err: net.UnknownNetworkError(network)}
+	}
+
+	fa, pn, err := parseListenAddr(network, address, acceptV4, acceptV6, tnet.hasV4, tnet.hasV6)
+	if err != nil {
+		return nil, &net.OpError{Op: "listen", Net: network, Err: err}
+	}
+
+	ln, err := gonet.ListenTCP(tnet.stack, fa, pn)
+	if err != nil {
+		return nil, err
+	}
+	return ln, nil
+}
+
+// ListenPacket 提供与 net.ListenPacket 对齐的标准库风格入口，目前支持 udp/udp4/udp6。
+func (tnet *Net) ListenPacket(network, address string) (net.PacketConn, error) {
+	proto, acceptV4, acceptV6, err := parseNetwork(network)
+	if err != nil {
+		return nil, &net.OpError{Op: "listen", Err: err}
+	}
+	if proto != "udp" {
+		return nil, &net.OpError{Op: "listen", Err: net.UnknownNetworkError(network)}
+	}
+
+	fa, pn, err := parseListenAddr(network, address, acceptV4, acceptV6, tnet.hasV4, tnet.hasV6)
+	if err != nil {
+		return nil, &net.OpError{Op: "listen", Net: network, Err: err}
+	}
+
+	lfa := fa
+	pc, err := gonet.DialUDP(tnet.stack, &lfa, nil, pn)
+	if err != nil {
+		return nil, err
+	}
+	return pc, nil
 }
 
 func isDomainName(s string) bool {
@@ -955,27 +1352,23 @@ func partialDeadline(now, deadline time.Time, addrsRemaining int) (time.Time, er
 var protoSplitter = regexp.MustCompile(`^(tcp|udp|ping)(4|6)?$`)
 
 func (tnet *Net) DialContext(ctx context.Context, network, address string) (net.Conn, error) {
+	return tnet.dialContext(ctx, network, address, nil)
+}
+
+func (tnet *Net) dialContext(ctx context.Context, network, address string, localAddr net.Addr) (net.Conn, error) {
 	if ctx == nil {
 		panic("nil context")
 	}
-	var acceptV4, acceptV6 bool
-	matches := protoSplitter.FindStringSubmatch(network)
-	if matches == nil {
-		return nil, &net.OpError{Op: "dial", Err: net.UnknownNetworkError(network)}
-	} else if len(matches[2]) == 0 {
-		acceptV4 = true
-		acceptV6 = true
-	} else {
-		acceptV4 = matches[2][0] == '4'
-		acceptV6 = !acceptV4
+	proto, acceptV4, acceptV6, err := parseNetwork(network)
+	if err != nil {
+		return nil, &net.OpError{Op: "dial", Err: err}
 	}
 	var host string
 	var port int
-	if matches[1] == "ping" {
+	if proto == "ping" {
 		host = address
 	} else {
 		var sport string
-		var err error
 		host, sport, err = net.SplitHostPort(address)
 		if err != nil {
 			return nil, &net.OpError{Op: "dial", Err: err}
@@ -1031,13 +1424,40 @@ func (tnet *Net) DialContext(ctx context.Context, network, address string) (net.
 		}
 
 		var c net.Conn
-		switch matches[1] {
+		switch proto {
 		case "tcp":
-			c, err = tnet.DialContextTCPAddrPort(dialCtx, addr)
+			var localFull tcpip.FullAddress
+			var hasLocal bool
+			localFull, hasLocal, err = localAddrToTCPFullAddress(network, localAddr, addr.Addr())
+			if err == nil {
+				remoteFull, pn := convertToFullAddr(addr)
+				if hasLocal {
+					c, err = gonet.DialTCPWithBind(dialCtx, tnet.stack, localFull, remoteFull, pn)
+				} else {
+					c, err = gonet.DialContextTCP(dialCtx, tnet.stack, remoteFull, pn)
+				}
+			}
 		case "udp":
-			c, err = tnet.DialUDPAddrPort(netip.AddrPort{}, addr)
+			var localAP netip.AddrPort
+			var hasLocal bool
+			localAP, hasLocal, err = localAddrToUDPAddrPort(network, localAddr, addr.Addr())
+			if err == nil {
+				if hasLocal {
+					c, err = tnet.DialUDPAddrPort(localAP, addr)
+				} else {
+					c, err = tnet.DialUDPAddrPort(netip.AddrPort{}, addr)
+				}
+			}
 		case "ping":
-			c, err = tnet.DialPingAddr(netip.Addr{}, addr.Addr())
+			var localIP netip.Addr
+			var hasLocal bool
+			localIP, hasLocal, err = localAddrToPingAddr(network, localAddr, addr.Addr())
+			if err == nil {
+				if !hasLocal {
+					localIP = netip.Addr{}
+				}
+				c, err = tnet.DialPingAddr(localIP, addr.Addr())
+			}
 		}
 		if err == nil {
 			return c, nil
