@@ -316,12 +316,30 @@ func TestCreateNetTUNWithOptions(t *testing.T) {
 		if mtu, err := dev.MTU(); err != nil || mtu != 1400 {
 			t.Fatalf("MTU = %d, err=%v, want 1400,nil", mtu, err)
 		}
-		if len(ns.dnsServers) != 1 || ns.dnsServers[0] != dns[0] {
-			t.Fatalf("dnsServers = %v, want cloned value %v", ns.dnsServers, dns)
+		wantDNS := netip.AddrPortFrom(dns[0], dnsDefaultPort)
+		if len(ns.dnsServers) != 1 || ns.dnsServers[0] != wantDNS {
+			t.Fatalf("dnsServers = %v, want cloned value %v", ns.dnsServers, wantDNS)
 		}
 		dns[0] = netip.MustParseAddr("8.8.8.8")
-		if ns.dnsServers[0] == dns[0] {
+		if ns.dnsServers[0].Addr() == dns[0] {
 			t.Fatal("dnsServers should be cloned from caller slice")
+		}
+	})
+
+	t.Run("dns addr ports override legacy dns servers", func(t *testing.T) {
+		dev, ns, err := CreateNetTUNWithOptions(CreateNetTUNOptions{
+			LocalAddresses:     []netip.Addr{netip.MustParseAddr("10.0.0.1")},
+			DNSServers:         []netip.Addr{netip.MustParseAddr("1.1.1.1")},
+			DNSServerAddrPorts: []netip.AddrPort{netip.MustParseAddrPort("9.9.9.9:5353")},
+			MTU:                1400,
+		})
+		if err != nil {
+			t.Fatalf("CreateNetTUNWithOptions unexpected error: %v", err)
+		}
+		defer func() { _ = dev.Close() }()
+
+		if len(ns.dnsServers) != 1 || ns.dnsServers[0] != netip.MustParseAddrPort("9.9.9.9:5353") {
+			t.Fatalf("dnsServers = %v, want explicit AddrPort", ns.dnsServers)
 		}
 	})
 }

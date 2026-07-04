@@ -17,6 +17,30 @@ import (
 )
 
 const dnsUDPPayloadSize = 1232
+const dnsDefaultPort = 53
+
+func normalizeDNSServer(server netip.AddrPort) netip.AddrPort {
+	if !server.IsValid() || server.Port() != 0 {
+		return server
+	}
+	return netip.AddrPortFrom(server.Addr(), dnsDefaultPort)
+}
+
+func normalizeDNSServers(options CreateNetTUNOptions) []netip.AddrPort {
+	if len(options.DNSServerAddrPorts) > 0 {
+		servers := make([]netip.AddrPort, 0, len(options.DNSServerAddrPorts))
+		for _, server := range options.DNSServerAddrPorts {
+			servers = append(servers, normalizeDNSServer(server))
+		}
+		return servers
+	}
+
+	servers := make([]netip.AddrPort, 0, len(options.DNSServers))
+	for _, server := range options.DNSServers {
+		servers = append(servers, netip.AddrPortFrom(server, dnsDefaultPort))
+	}
+	return servers
+}
 
 func isDomainName(s string) bool {
 	l := len(s)
@@ -217,7 +241,7 @@ func normalizeContextError(err error) error {
 
 func (tnet *Net) exchangeRoundTrip(
 	parent context.Context,
-	server netip.Addr,
+	server netip.AddrPort,
 	q dnsmessage.Question,
 	id uint16,
 	req []byte,
@@ -230,9 +254,9 @@ func (tnet *Net) exchangeRoundTrip(
 	var c net.Conn
 	var err error
 	if useUDP {
-		c, err = tnet.DialUDPAddrPort(netip.AddrPort{}, netip.AddrPortFrom(server, 53))
+		c, err = tnet.DialUDPAddrPort(netip.AddrPort{}, server)
 	} else {
-		c, err = tnet.DialContextTCPAddrPort(ctx, netip.AddrPortFrom(server, 53))
+		c, err = tnet.DialContextTCPAddrPort(ctx, server)
 	}
 	if err != nil {
 		return dnsmessage.Parser{}, dnsmessage.Header{}, err
@@ -263,7 +287,7 @@ func (tnet *Net) exchangeRoundTrip(
 
 func (tnet *Net) exchange(
 	ctx context.Context,
-	server netip.Addr,
+	server netip.AddrPort,
 	q dnsmessage.Question,
 	timeout time.Duration,
 ) (dnsmessage.Parser, dnsmessage.Header, error) {
