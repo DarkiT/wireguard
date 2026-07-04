@@ -211,9 +211,10 @@ func (tnet *Net) dialSerial(
 		select {
 		case <-ctx.Done():
 			err := ctx.Err()
-			if err == context.Canceled {
+			switch err {
+			case context.Canceled:
 				err = errCanceled
-			} else if err == context.DeadlineExceeded {
+			case context.DeadlineExceeded:
 				err = errTimeout
 			}
 			return nil, &net.OpError{Op: "dial", Err: err}
