@@ -33,7 +33,7 @@ type netTun struct {
 	notifyHandle   *channel.NotificationHandle
 	incomingPacket chan *buffer.View
 	mtu            int
-	dnsServers     []netip.Addr
+	dnsServers     []netip.AddrPort
 	hasV4, hasV6   bool
 
 	closeOnce sync.Once
@@ -59,6 +59,10 @@ type CreateNetTUNOptions struct {
 	LocalAddresses []netip.Addr
 	// DNSServers 是内建解析器使用的 DNS 服务器列表。
 	DNSServers []netip.Addr
+	// DNSServerAddrPorts 是内建解析器使用的带端口 DNS 服务器列表。
+	//
+	// 若非空，则优先于 DNSServers；端口为 0 时按 DNS 默认端口 53 处理。
+	DNSServerAddrPorts []netip.AddrPort
 	// MTU 指定虚拟网卡的最大传输单元，必须大于 0。
 	MTU int
 	// PacketQueueSize 指定链路层收发队列深度；零值表示使用默认值。
@@ -114,7 +118,7 @@ func CreateNetTUNWithOptions(options CreateNetTUNOptions) (tun.Device, *Net, err
 		events:         make(chan tun.Event, 10),
 		incomingPacket: make(chan *buffer.View, queueSize),
 		closed:         make(chan struct{}),
-		dnsServers:     append([]netip.Addr(nil), options.DNSServers...),
+		dnsServers:     normalizeDNSServers(options),
 		mtu:            options.MTU,
 	}
 	if !options.DisableTCPSACK {
