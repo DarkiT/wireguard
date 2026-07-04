@@ -8,14 +8,13 @@ package netstack
 import (
 	"context"
 	"errors"
+	"gvisor.dev/gvisor/pkg/tcpip/stack"
+	"gvisor.dev/gvisor/pkg/tcpip/transport/tcp"
 	"net"
 	"net/netip"
 	"os"
 	"testing"
 	"time"
-
-	"gvisor.dev/gvisor/pkg/tcpip/stack"
-	"gvisor.dev/gvisor/pkg/tcpip/transport/tcp"
 )
 
 // TestParseNetwork 验证网络字符串解析覆盖 happy path 与错误路径。
@@ -50,8 +49,19 @@ func TestParseNetwork(t *testing.T) {
 			if err != nil {
 				t.Fatalf("parseNetwork(%q) unexpected error: %v", tt.network, err)
 			}
-			if proto != tt.proto || acceptV4 != tt.acceptV4 || acceptV6 != tt.acceptV6 {
-				t.Fatalf("parseNetwork(%q) = (%q,%v,%v), want (%q,%v,%v)", tt.network, proto, acceptV4, acceptV6, tt.proto, tt.acceptV4, tt.acceptV6)
+			if proto != tt.proto ||
+				acceptV4 != tt.acceptV4 ||
+				acceptV6 != tt.acceptV6 {
+				t.Fatalf(
+					"parseNetwork(%q) = (%q,%v,%v), want (%q,%v,%v)",
+					tt.network,
+					proto,
+					acceptV4,
+					acceptV6,
+					tt.proto,
+					tt.acceptV4,
+					tt.acceptV6,
+				)
 			}
 		})
 	}
@@ -398,7 +408,13 @@ func TestPartitionDialAddrs(t *testing.T) {
 				return
 			}
 			if len(prim) != len(tt.wantPrim) || len(fall) != len(tt.wantFall) {
-				t.Fatalf("partitionDialAddrs lengths = (%d,%d), want (%d,%d)", len(prim), len(fall), len(tt.wantPrim), len(tt.wantFall))
+				t.Fatalf(
+					"partitionDialAddrs lengths = (%d,%d), want (%d,%d)",
+					len(prim),
+					len(fall),
+					len(tt.wantPrim),
+					len(tt.wantFall),
+				)
 			}
 			for i := range prim {
 				if prim[i] != tt.wantPrim[i] {

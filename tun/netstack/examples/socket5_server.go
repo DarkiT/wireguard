@@ -90,7 +90,7 @@ func ServeSocks5(ipStack *netstack.Net, selfIp []byte, bindAddr, dnsServer strin
 		return err
 	}
 
-	log.Printf(">>>SOCKS5 SERVER listening on<<<: " + bindAddr)
+	log.Print(">>>SOCKS5 SERVER listening on<<<: " + bindAddr)
 
 	return server.Serve(listener)
 }
