@@ -7,10 +7,11 @@ package netstack
 
 import (
 	"context"
-	"golang.org/x/net/dns/dnsmessage"
 	"net"
 	"net/netip"
 	"strings"
+
+	"golang.org/x/net/dns/dnsmessage"
 )
 
 // LookupContextHost 使用当前 Net 配置的 DNS 服务器解析主机名。

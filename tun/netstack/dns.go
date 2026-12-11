@@ -9,11 +9,12 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/binary"
-	"golang.org/x/net/dns/dnsmessage"
 	"io"
 	"net"
 	"net/netip"
 	"time"
+
+	"golang.org/x/net/dns/dnsmessage"
 )
 
 const dnsUDPPayloadSize = 1232

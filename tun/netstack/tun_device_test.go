@@ -7,12 +7,13 @@ package netstack
 
 import (
 	"errors"
-	"gvisor.dev/gvisor/pkg/buffer"
 	"io"
 	"net/netip"
 	"os"
 	"syscall"
 	"testing"
+
+	"gvisor.dev/gvisor/pkg/buffer"
 )
 
 func TestNetTunCloseIsIdempotent(t *testing.T) {

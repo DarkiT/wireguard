@@ -7,9 +7,10 @@ package netstack
 
 import (
 	"context"
-	"gvisor.dev/gvisor/pkg/tcpip/adapters/gonet"
 	"net"
 	"net/netip"
+
+	"gvisor.dev/gvisor/pkg/tcpip/adapters/gonet"
 )
 
 func (tnet *Net) LookupNetIP(ctx context.Context, network, host string) ([]netip.Addr, error) {

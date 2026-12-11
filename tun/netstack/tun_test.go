@@ -8,13 +8,14 @@ package netstack
 import (
 	"context"
 	"errors"
-	"gvisor.dev/gvisor/pkg/tcpip/stack"
-	"gvisor.dev/gvisor/pkg/tcpip/transport/tcp"
 	"net"
 	"net/netip"
 	"os"
 	"testing"
 	"time"
+
+	"gvisor.dev/gvisor/pkg/tcpip/stack"
+	"gvisor.dev/gvisor/pkg/tcpip/transport/tcp"
 )
 
 // TestParseNetwork 验证网络字符串解析覆盖 happy path 与错误路径。

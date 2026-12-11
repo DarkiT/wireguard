@@ -8,9 +8,10 @@ package netstack
 import (
 	"context"
 	"errors"
-	"golang.org/x/net/dns/dnsmessage"
 	"net"
 	"testing"
+
+	"golang.org/x/net/dns/dnsmessage"
 )
 
 func TestLookupContextHostNoDNSServers(t *testing.T) {
