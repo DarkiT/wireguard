@@ -523,8 +523,7 @@ func (peer *Peer) RoutineSequentialSender(maxBatchSize int) {
 		}
 		device.PutOutboundElementsContainer(elemsContainer)
 		if err != nil {
-			var errGSO conn.ErrUDPGSODisabled
-			if errors.As(err, &errGSO) {
+			if errGSO, ok := errors.AsType[conn.ErrUDPGSODisabled](err); ok {
 				device.log.Verbosef(err.Error())
 				err = errGSO.RetryErr
 			}

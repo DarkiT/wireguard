@@ -349,9 +349,7 @@ func BenchmarkThroughput(b *testing.B) {
 	var recv atomic.Uint64
 	var elapsed time.Duration
 	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
+	wg.Go(func() {
 		var start time.Time
 		for {
 			<-pair[0].tun.Inbound
@@ -365,7 +363,7 @@ func BenchmarkThroughput(b *testing.B) {
 				return
 			}
 		}
-	}()
+	})
 
 	// Send packets as fast as we can until we've received enough.
 	ping := tuntest.Ping(pair[0].ip, pair[1].ip)

@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"slices"
 	"strconv"
 
 	"github.com/darkit/wireguard/tun/netstack"
@@ -145,10 +146,8 @@ func chooseSOCKS5Method(methods []byte, needAuth bool) byte {
 	if needAuth {
 		want = socksMethodUserPassword
 	}
-	for _, method := range methods {
-		if method == want {
-			return want
-		}
+	if slices.Contains(methods, want) {
+		return want
 	}
 	return socksMethodNoAcceptable
 }

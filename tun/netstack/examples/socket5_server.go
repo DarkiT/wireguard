@@ -48,11 +48,9 @@ func ServeSocks5(ipStack *netstack.Net, selfIp []byte, bindAddr, dnsServer strin
 	resolver := socks5.DNSResolver{}
 	if dnsServer != "" {
 		resolver = socks5.DNSResolver{
-			Resolver: net.Resolver{
-				PreferGo: true,
-				Dial: func(ctx context.Context, network, address string) (net.Conn, error) {
-					return ipStack.DialContext(ctx, network, dnsServer)
-				},
+			PreferGo: true,
+			Dial: func(ctx context.Context, network, address string) (net.Conn, error) {
+				return ipStack.DialContext(ctx, network, dnsServer)
 			},
 		}
 	}
