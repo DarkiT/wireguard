@@ -45,7 +45,7 @@ func convertToFullAddr(endpoint netip.AddrPort) (tcpip.FullAddress, tcpip.Networ
 	protoNumber := protocolNumberForAddr(addr)
 	return tcpip.FullAddress{
 		NIC:  nicIDForAddr(addr),
-		Addr: tcpip.AddrFromSlice(addr.AsSlice()),
+		Addr: addr,
 		Port: endpoint.Port(),
 	}, protoNumber
 }
@@ -115,9 +115,9 @@ func parseListenAddr(
 			return tcpip.FullAddress{}, 0, err
 		}
 		if pn == ipv4.ProtocolNumber {
-			fa.Addr = tcpip.AddrFromSlice(netip.IPv4Unspecified().AsSlice())
+			fa.Addr = netip.IPv4Unspecified()
 		} else {
-			fa.Addr = tcpip.AddrFromSlice(netip.IPv6Unspecified().AsSlice())
+			fa.Addr = netip.IPv6Unspecified()
 		}
 		return fa, pn, nil
 	}
@@ -132,7 +132,7 @@ func parseListenAddr(
 	if ip.Is6() && !acceptV6 {
 		return tcpip.FullAddress{}, 0, errNoSuitableAddress
 	}
-	fa.Addr = tcpip.AddrFromSlice(ip.AsSlice())
+	fa.Addr = ip
 	return fa, protocolNumberForAddr(ip), nil
 }
 
@@ -159,7 +159,7 @@ func localAddrToTCPFullAddress(network string, addr net.Addr, remote netip.Addr)
 		return tcpip.FullAddress{}, false, fmt.Errorf("%s local address family does not match remote", network)
 	}
 	fa.NIC = nicIDForAddr(ip)
-	fa.Addr = tcpip.AddrFromSlice(ip.AsSlice())
+	fa.Addr = ip
 	return fa, true, nil
 }
 

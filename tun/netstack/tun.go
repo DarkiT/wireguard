@@ -142,7 +142,7 @@ func CreateNetTUNWithOptions(options CreateNetTUNOptions) (tun.Device, *Net, err
 		}
 		protoAddr := tcpip.ProtocolAddress{
 			Protocol:          protoNumber,
-			AddressWithPrefix: tcpip.AddrFromSlice(ip.AsSlice()).WithPrefix(),
+			AddressWithPrefix: tcpip.FullPrefix(ip),
 		}
 		tcpipErr := dev.stack.AddProtocolAddress(netTunNICID, protoAddr, stack.AddressProperties{})
 		if tcpipErr != nil {

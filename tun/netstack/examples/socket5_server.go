@@ -70,15 +70,20 @@ func ServeSocks5(ipStack *netstack.Net, selfIp []byte, bindAddr, dnsServer strin
 				return nil, errors.New("parse AddrPort failed: " + err.Error())
 			}
 
+			selfAddr, ok := netip.AddrFromSlice(selfIp)
+			if !ok {
+				return nil, errors.New("invalid self IP")
+			}
+
 			addrTarget := tcpip.FullAddress{
 				NIC:  defaultNIC,
 				Port: addrPort.Port(),
-				Addr: tcpip.AddrFromSlice(addrPort.Addr().AsSlice()),
+				Addr: addrPort.Addr(),
 			}
 
 			bind := tcpip.FullAddress{
 				NIC:  defaultNIC,
-				Addr: tcpip.AddrFromSlice(selfIp),
+				Addr: selfAddr,
 			}
 
 			return gonet.DialTCPWithBind(context.Background(), ipStack.Stack(), bind, addrTarget, header.IPv4ProtocolNumber)

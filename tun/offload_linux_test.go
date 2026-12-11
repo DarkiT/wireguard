@@ -11,7 +11,6 @@ import (
 
 	"github.com/darkit/wireguard/conn"
 	"golang.org/x/sys/unix"
-	"gvisor.dev/gvisor/pkg/tcpip"
 	"gvisor.dev/gvisor/pkg/tcpip/header"
 )
 
@@ -35,8 +34,8 @@ func udp4PacketMutateIPFields(srcIPPort, dstIPPort netip.AddrPort, payloadLen in
 	srcAs4 := srcIPPort.Addr().As4()
 	dstAs4 := dstIPPort.Addr().As4()
 	ipFields := &header.IPv4Fields{
-		SrcAddr:     tcpip.AddrFromSlice(srcAs4[:]),
-		DstAddr:     tcpip.AddrFromSlice(dstAs4[:]),
+		SrcAddr:     netip.AddrFrom4(srcAs4),
+		DstAddr:     netip.AddrFrom4(dstAs4),
 		Protocol:    unix.IPPROTO_UDP,
 		TTL:         64,
 		TotalLength: uint16(totalLen),
@@ -68,8 +67,8 @@ func udp6PacketMutateIPFields(srcIPPort, dstIPPort netip.AddrPort, payloadLen in
 	srcAs16 := srcIPPort.Addr().As16()
 	dstAs16 := dstIPPort.Addr().As16()
 	ipFields := &header.IPv6Fields{
-		SrcAddr:           tcpip.AddrFromSlice(srcAs16[:]),
-		DstAddr:           tcpip.AddrFromSlice(dstAs16[:]),
+		SrcAddr:           netip.AddrFrom16(srcAs16),
+		DstAddr:           netip.AddrFrom16(dstAs16),
 		TransportProtocol: unix.IPPROTO_UDP,
 		HopLimit:          64,
 		PayloadLength:     uint16(payloadLen + udphLen),
@@ -100,8 +99,8 @@ func tcp4PacketMutateIPFields(srcIPPort, dstIPPort netip.AddrPort, flags header.
 	srcAs4 := srcIPPort.Addr().As4()
 	dstAs4 := dstIPPort.Addr().As4()
 	ipFields := &header.IPv4Fields{
-		SrcAddr:     tcpip.AddrFromSlice(srcAs4[:]),
-		DstAddr:     tcpip.AddrFromSlice(dstAs4[:]),
+		SrcAddr:     netip.AddrFrom4(srcAs4),
+		DstAddr:     netip.AddrFrom4(dstAs4),
 		Protocol:    unix.IPPROTO_TCP,
 		TTL:         64,
 		TotalLength: uint16(totalLen),
@@ -137,8 +136,8 @@ func tcp6PacketMutateIPFields(srcIPPort, dstIPPort netip.AddrPort, flags header.
 	srcAs16 := srcIPPort.Addr().As16()
 	dstAs16 := dstIPPort.Addr().As16()
 	ipFields := &header.IPv6Fields{
-		SrcAddr:           tcpip.AddrFromSlice(srcAs16[:]),
-		DstAddr:           tcpip.AddrFromSlice(dstAs16[:]),
+		SrcAddr:           netip.AddrFrom16(srcAs16),
+		DstAddr:           netip.AddrFrom16(dstAs16),
 		TransportProtocol: unix.IPPROTO_TCP,
 		HopLimit:          64,
 		PayloadLength:     uint16(segmentSize + 20),
