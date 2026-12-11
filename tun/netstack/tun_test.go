@@ -86,7 +86,8 @@ func TestLookupNetIP(t *testing.T) {
 		t.Fatalf("LookupNetIP(ip) = %v, want one IPv4 loopback", addrs)
 	}
 
-	addrs, err = dev.LookupNetIP(ctx, "ip4", "::1")
+	// 错误路径下 LookupNetIP 一律返回 nil，因此只需校验 err。
+	_, err = dev.LookupNetIP(ctx, "ip4", "::1")
 	if err == nil {
 		t.Fatalf("LookupNetIP(ip4, ::1) expected error")
 	}
